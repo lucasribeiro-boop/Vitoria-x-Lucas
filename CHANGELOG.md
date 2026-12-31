@@ -1,3 +1,12 @@
+## Patch — regras e diagnóstico de início (base v4.1.1)
+
+- Regras autenticadas nos caminhos efetivamente usados, preservando host e presenças.
+- `firebase.json` e `.firebaserc` preparados para `firebase deploy --only database`.
+- Motivo de bloqueio de início visível; convidado aguarda o host.
+- Leitura antes da transação e verificação de `committed`; nenhum sucesso fictício.
+- Credenciais, SDK, ligações e dez módulos de minijogos preservados.
+- Novos testes de início/contrato e suite opcional para o emulador oficial.
+
 # v4.1.1 — Correção do arranque e diagnóstico de ligação
 
 ## Problemas confirmados no ZIP v4.1-online

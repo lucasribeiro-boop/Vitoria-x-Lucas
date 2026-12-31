@@ -1,3 +1,5 @@
+> **Atualização: regras e início da partida.** Consulte `GUIA-REGRAS-E-INICIO.md` para o deploy, os caminhos autorizados e os novos diagnósticos. As credenciais foram preservadas.
+
 # VITÓRIA X LUCAS — v4.1.1 · Ligação e diagnóstico
 
 HTML, CSS e JavaScript puro. A configuração Web enviada para o projeto

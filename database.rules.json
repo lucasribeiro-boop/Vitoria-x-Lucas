@@ -1,20 +1,23 @@
 {
   "rules": {
+    ".read": false,
+    ".write": false,
     "rooms": {
       "$code": {
         ".read": "auth != null",
-        ".write": "auth != null && !data.exists() && newData.child('host').val() === auth.uid && newData.child('game/status').val() === 'waiting' && newData.child('game/round').val() === 1 && newData.child('game/scores/vitoria').val() === 0 && newData.child('game/scores/lucas').val() === 0 && !newData.child('presence').exists() && ((newData.child('players/vitoria').val() === auth.uid && !newData.child('players/lucas').exists()) || (newData.child('players/lucas').val() === auth.uid && !newData.child('players/vitoria').exists())) && !newData.child(\"results\").exists() && !newData.child(\"game/schedule\").exists() && newData.child(\"game/match\").val() === 1",
+        ".write": "auth != null && !data.exists() && newData.child('host').val() === auth.uid && newData.child('game/status').val() === 'waiting' && newData.child('game/round').val() === 1 && newData.child('game/scores/vitoria').val() === 0 && newData.child('game/scores/lucas').val() === 0 && !newData.child('presence').exists() && ((newData.child('players/vitoria').val() === auth.uid && !newData.child('players/lucas').exists()) || (newData.child('players/lucas').val() === auth.uid && !newData.child('players/vitoria').exists())) && !newData.child(\"results\").exists() && !newData.child(\"game/schedule\").exists() && newData.child(\"game/match\").val() === 1 && !newData.child('game/last').exists() && !newData.child('game/history').exists()",
         "host": {
-          ".validate": "newData.isString()"
+          ".validate": "newData.isString() && (!data.exists() || newData.val() === data.val())"
         },
         "createdAt": {
-          ".validate": "newData.isNumber()"
+          ".validate": "newData.isNumber() && newData.val() >= 0 && (!data.exists() || newData.val() === data.val())"
         },
         "players": {
           "$role": {
             ".write": "auth != null && ($role === 'vitoria' || $role === 'lucas') && !data.exists() && newData.val() === auth.uid && root.child('rooms').child($code).child('game/status').val() === 'waiting' && root.child('rooms').child($code).child('players/vitoria').val() !== auth.uid && root.child('rooms').child($code).child('players/lucas').val() !== auth.uid",
             ".validate": "($role === 'vitoria' || $role === 'lucas') && newData.isString()"
-          }
+          },
+          ".validate": "newData.hasChildren() && (!newData.child('vitoria').exists() || !newData.child('lucas').exists() || newData.child('vitoria').val() !== newData.child('lucas').val())"
         },
         "presence": {
           "$role": {
@@ -25,13 +28,13 @@
           }
         },
         "game": {
-          ".write": "auth != null && root.child('rooms').child($code).child('host').val() === auth.uid && newData.exists()",
+          ".write": "auth != null && root.child('rooms').child($code).child('host').val() === auth.uid && newData.exists() && (data.child('status').val() !== 'waiting' || newData.child('status').val() !== 'playing' || (root.child('rooms').child($code).child('players').hasChildren(['vitoria','lucas']) && root.child('rooms').child($code).child('presence/vitoria').hasChildren() && root.child('rooms').child($code).child('presence/lucas').hasChildren()))",
           ".validate": "newData.hasChildren(['status','round','match','scores']) && (newData.child('status').val() === 'waiting' || newData.child('status').val() === 'playing' || newData.child('status').val() === 'finished') && (newData.child('status').val() === 'waiting' || newData.child('schedule').exists())",
           "status": {
             ".validate": "newData.isString()"
           },
           "round": {
-            ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 10"
+            ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 10 && newData.val() % 1 === 0"
           },
           "scores": {
             "vitoria": {
@@ -42,7 +45,8 @@
             },
             "$other": {
               ".validate": false
-            }
+            },
+            ".validate": "newData.hasChildren(['vitoria','lucas'])"
           },
           "$other": {
             ".validate": false
@@ -51,7 +55,7 @@
             ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() % 1 === 0"
           },
           "schedule": {
-            ".validate": "newData.hasChildren(['startAt','fireAt','deadline','seed']) && newData.child('startAt').isNumber() && newData.child('fireAt').isNumber() && newData.child('deadline').isNumber() && newData.child('seed').isNumber() && newData.child('deadline').val() > newData.child('fireAt').val()"
+            ".validate": "newData.hasChildren(['startAt','fireAt','deadline','seed']) && newData.child('startAt').isNumber() && newData.child('fireAt').isNumber() && newData.child('deadline').isNumber() && newData.child('seed').isNumber() && newData.child('deadline').val() > newData.child('fireAt').val() && newData.child('fireAt').val() >= newData.child('startAt').val()"
           },
           "last": {
             ".validate": "newData.hasChildren(['round','winner']) && (newData.child('winner').val() === 'draw' || newData.child('winner').val() === 'vitoria' || newData.child('winner').val() === 'lucas')"
@@ -78,7 +82,8 @@
               }
             }
           }
-        }
+        },
+        ".validate": "$code.matches(/^[A-Z0-9]{6}$/) && newData.hasChildren(['host','createdAt','players','game'])"
       }
     }
   }

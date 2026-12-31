@@ -5,6 +5,7 @@
   "type": "module",
   "description": "HTML/CSS/JS puro; Firebase Realtime Database real com diagnóstico de ligação.",
   "scripts": {
-    "test": "node --test tests/connection.test.cjs"
+    "test": "node --test tests/*.test.cjs",
+    "test:rules": "node --test tests/rules.emulator.cjs"
   }
 }

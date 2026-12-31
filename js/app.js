@@ -66,13 +66,24 @@
     let html;
     if (mp.code) {
       const game = mp.room?.game;
+      const startState = mp.startAvailability();
+      const startReason = busy && !mp.starting ? 'A concluir a operação anterior…' : startState.message;
       const result = game?.scores?.vitoria === game?.scores?.lucas ? 'Empate' : game?.scores?.vitoria > game?.scores?.lucas ? 'Vitória é campeã!' : 'Lucas é campeão!';
       html = `<div class="eyebrow">SALA · ${mp.isHost() ? 'HOST' : 'CONVIDADO'}</div>
         <h2>${game?.status === 'finished' ? '🏆 Resultado final' : game?.status === 'playing' ? 'Partida iniciada' : 'Arena de duelo'}</h2>${duel()}
         <div class="panel"><div class="code">${escape(mp.code)}</div>
         <div class="actions">${button('Copiar link', 'share')}${button('Sair da sala', 'leave', disabled)}</div>
         <p>${!mp.online ? 'Sem ligação confirmada. Os dados podem estar desatualizados.' : game?.status === 'waiting' ? 'À espera dos dois jogadores.' : game?.status === 'playing' ? 'Rodada ' + Number(game.round) + ' de 10' : game?.status === 'finished' ? result : 'A carregar sala…'}</p>
-        ${game?.status === 'waiting' ? button('Iniciar partida', 'start', disabled || !mp.isHost() || !mp.clockReady || !mp.present('vitoria') || !mp.present('lucas')) : ''}</div>
+        ${game?.status === 'waiting' ? `
+          <button id="start" aria-describedby="start-reason" title="${escape(startReason)}" ${(busy || !startState.ready) ? 'disabled' : ''}>${mp.starting ? 'A confirmar o início…' : mp.isHost() ? 'Iniciar partida' : 'Aguardar o host'}</button>
+          <p id="start-reason" class="disabled-reason" role="status" data-code="${escape(startState.code)}">${escape(startReason)}</p>
+          <details class="diagnostic"><summary>Por que posso ou não iniciar?</summary><dl>
+            <dt>Tu és o host</dt><dd>${mp.isHost() ? 'Sim — criaste esta sala' : 'Não — apenas o criador pode iniciar'}</dd>
+            <dt>Estado da sala</dt><dd>${escape(game.status)}</dd>
+            <dt>Relógio do servidor</dt><dd>${mp.clockReady && Number.isFinite(mp.offset) ? 'Sincronizado' : 'A aguardar sincronização'}</dd>
+            <dt>Vitória</dt><dd>${mp.present('vitoria') ? 'Ligado' : 'Sem presença confirmada'}</dd>
+            <dt>Lucas</dt><dd>${mp.present('lucas') ? 'Ligado' : 'Sem presença confirmada'}</dd>
+          </dl></details>` : ''}</div>
         ${game?.last ? `<p>Rodada ${Number(game.last.round)}: ${game.last.winner === 'draw' ? 'Empate' : game.last.winner === 'vitoria' ? 'Vitória venceu' : 'Lucas venceu'}</p>` : ''}
         ${game?.status === 'playing' ? '<section class="panel reflex" id="arena"></section>' : ''}
         ${game?.status === 'finished' ? `<section class="panel"><h2>🏆 Fim da partida</h2>${button('Revanche', 'rematch', disabled || !mp.isHost())}<h3>Histórico da sala</h3>${Object.values(game.history || {}).map(item => `<p>Vitória ${Number(item.vitoria)} × ${Number(item.lucas)} Lucas</p>`).join('')}</section>` : ''}
@@ -155,9 +166,13 @@
         }
       }
     } catch (error) {
-      const detail = describeError(error, 'room');
+      const detail = describeError(error, id === 'start' ? 'start' : 'room');
       message = detail.code + ': ' + detail.technical;
-      if (error.code) mp.connection.fail(error, 'room');
+      // Precondição local/cancelamento não significa perda de ligação.
+      // Erros reais (por exemplo PERMISSION_DENIED) continuam no diagnóstico.
+      if (error.code && !(error.source === 'application' && error.stage === 'start')) {
+        mp.connection.fail(error, id === 'start' ? 'start' : 'room');
+      }
     } finally { busy = false; render(); }
   });
 

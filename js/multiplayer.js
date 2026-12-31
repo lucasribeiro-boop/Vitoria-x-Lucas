@@ -16,6 +16,7 @@
       this.clockReady = false;
       this.session = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
       this.roomStop = null;
+      this.starting = false;
       this.connection = new Connection((state, context) => {
         const wasOnline = this.online;
         this.f = context;
@@ -108,14 +109,51 @@
     present(role) { return this.online && Object.values(this.room?.presence?.[role] || {}).some(value => value === true); }
     now() { return Date.now() + this.offset; }
 
+    /* Uma única condição para a interface e a ação. Presença não é autorização:
+       mesmo com ambos "Ligado", só o criador pode iniciar a partida. */
+    startAvailability() {
+      const blocked = (code, message) => ({ ready: false, code, message });
+      if (!this.online) return blocked('offline', 'Sem ligação confirmada. Consulte o diagnóstico Firebase acima.');
+      if (!this.code || !this.room) return blocked('room-loading', 'A aguardar os dados da sala.');
+      if (!this.isHost()) return blocked('host-only', 'Só quem criou a sala pode iniciar. Aguarda o host no outro aparelho.');
+      if (this.starting) return blocked('pending', 'A aguardar a confirmação do início pelo Realtime Database.');
+      if (this.room.game?.status !== 'waiting') return blocked('not-waiting', 'A sala já não está à espera de iniciar.');
+      const players = this.room.players || {};
+      if (!players.vitoria || !players.lucas) return blocked('missing-player', 'Falta ocupar um dos dois lugares da sala.');
+      if (players.vitoria === players.lucas) return blocked('same-user', 'Os dois lugares precisam de sessões diferentes. Use dois aparelhos ou uma janela privada.');
+      if (!this.clockReady || !Number.isFinite(this.offset)) return blocked('clock-pending', 'A sincronizar o relógio do servidor. Se persistir, use Tentar novamente no diagnóstico Firebase.');
+      if (!this.present('vitoria')) return blocked('vitoria-offline', 'A aguardar a presença de Vitória nesta sala.');
+      if (!this.present('lucas')) return blocked('lucas-offline', 'A aguardar a presença de Lucas nesta sala.');
+      return { ready: true, code: 'ready', message: 'Tudo pronto. Tu és o host: podes iniciar a partida nos dois aparelhos.' };
+    }
+
     async start() {
-      this.requireOnline();
-      if (!this.isHost() || !this.clockReady || !this.present('vitoria') || !this.present('lucas')) {
-        throw new Error('Para começar, o host, os dois jogadores e o relógio do servidor têm de estar ligados.');
+      const availability = this.startAvailability();
+      if (!availability.ready) throw applicationError('app/start-' + availability.code, availability.message, 'start');
+      this.starting = true;
+      this.notify();
+      try {
+        const path = this.ref(`rooms/${this.code}/game`);
+        // Carrega o estado antes da transação: a callback de uma transação pode
+        // receber null enquanto ainda não existe um valor na cache local.
+        const current = (await this.f.get(path)).val();
+        if (current?.status !== 'waiting' || current.round !== 1) {
+          throw applicationError('app/start-state-changed', 'O estado da sala mudou. O início não foi enviado; confira a sala antes de tentar novamente.', 'start');
+        }
+        const next = schedule(1, this.now());
+        const result = await this.f.runTransaction(path, game =>
+          game?.status === 'waiting' && game.match === current.match && game.round === 1
+            ? { ...game, status: 'playing', schedule: next } : undefined,
+          { applyLocally: false });
+        // Uma transação abortada não lança necessariamente uma exceção.
+        // Nunca apresentar sucesso sem a confirmação committed do Firebase.
+        if (!result.committed) {
+          throw applicationError('app/start-not-committed', 'O Firebase não confirmou o início: a transação foi cancelada porque o estado da sala mudou. Confira a sala e tente novamente.', 'start');
+        }
+      } finally {
+        this.starting = false;
+        this.notify();
       }
-      const next = schedule(1, this.now());
-      await this.f.runTransaction(this.ref(`rooms/${this.code}/game`), game =>
-        game?.status === 'waiting' ? { ...game, status: 'playing', schedule: next } : undefined, { applyLocally: false });
     }
 
     key(game = this.room?.game) { return game ? `m${game.match}r${game.round}` : ''; }

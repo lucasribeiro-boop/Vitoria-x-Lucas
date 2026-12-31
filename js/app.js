@@ -6,6 +6,8 @@
   'use strict';
   const { Multiplayer } = VL.multiplayer;
   const { TicTacToeOnline } = VL.tic_tac_toe_online;
+  const { RaceOnline } = VL.race_online;
+  const { RaceView } = VL.race_view;
   const { describeError } = VL.firebase;
   const View = VL.minigames_view;
   const escape = View.escape;
@@ -22,17 +24,23 @@
   let roomView = 'menu';
   let observedCode = null;
   let observedMatch = 0;
+  let observedRaceMatch = 0;
+  let raceScrollPending = false;
   let mp;
   let game;
+  let race;
+  let raceScreen;
   const notify = error => {
     if (error) {
       message = typeof error === 'string' ? error : error.message;
       isError = true;
     }
-    if (mp && game) render();
+    if (mp && game && race && raceScreen) render();
   };
   mp = new Multiplayer(notify);
   game = new TicTacToeOnline(mp, notify);
+  race = new RaceOnline(mp, notify);
+  raceScreen = new RaceView(mp, race);
 
   function roomAddress(page) {
     const url = new URL(location.href);
@@ -47,7 +55,8 @@
     isError = false;
     focusTitle = true;
     if (mp.code) {
-      roomView = page === 'velha' ? 'velha' : 'menu';
+      roomView = ['velha', 'corrida'].includes(page) ? page : 'menu';
+      if (page === 'corrida') raceScrollPending = true;
       roomAddress(roomView);
     } else {
       location.hash = page;
@@ -61,12 +70,20 @@
     if (observedCode !== mp.code) {
       observedCode = mp.code;
       observedMatch = 0;
+      observedRaceMatch = 0;
       roomView = 'menu';
     }
     const current = game.state();
     if (mp.code && current && VL.tic_tac_toe.validateState(current) && current.match > observedMatch) {
       observedMatch = current.match;
       roomView = 'velha';
+      roomAddress(roomView);
+    }
+    const currentRace = race.state();
+    if (mp.code && currentRace && VL.race.validState(currentRace) && currentRace.match > observedRaceMatch) {
+      observedRaceMatch = currentRace.match;
+      roomView = 'corrida';
+      raceScrollPending = true;
       roomAddress(roomView);
     }
   }
@@ -123,13 +140,24 @@
     const active = document.activeElement;
     const focusId = active && app.contains(active) ? active.id : '';
     const selection = active?.id === 'room' ? active.selectionStart : null;
+    const oldRaceArena = app.querySelector('#race-arena');
     const page = location.hash.slice(1) || (code ? 'entrar' : 'inicio');
-    const occupied = busy || game.pending;
+    const occupied = busy || game.pending || race.pending;
     app.classList.toggle('in-room', !!mp.code);
     const html = mp.code
-      ? (roomView === 'velha' ? View.board(mp, game, occupied) : View.menu(mp, game, occupied))
+      ? (roomView === 'corrida' ? VL.race_view.markup(mp, occupied) : roomView === 'velha' ? View.board(mp, game, occupied) : View.menu(mp, game, occupied, race.state()))
       : entryScreen(page);
     app.innerHTML = html + '<p class="notice action-feedback" id="feedback" role="status" tabindex="-1" hidden></p>';
+    // Mantém o canvas/controlos montados entre snapshots; não reinicia a pista
+    // a cada atualização de input, presença ou tick recebido do Firebase.
+    const nextRaceArena = app.querySelector('#race-arena');
+    if (nextRaceArena && oldRaceArena && oldRaceArena.dataset.code === mp.code) nextRaceArena.replaceWith(oldRaceArena);
+    raceScreen.mount(app.querySelector('#race-arena'), occupied);
+    if (raceScrollPending && roomView === 'corrida' && mp.code) {
+      raceScrollPending = false;
+      const target = ['finished', 'aborted'].includes(race.state()?.status) ? '#race-results' : '.race-hud';
+      app.querySelector(target)?.scrollIntoView?.({ block: 'start', behavior: 'auto' });
+    }
     const feedback = document.querySelector('#feedback');
     feedback.hidden = !message;
     feedback.setAttribute('role', isError ? 'alert' : 'status');
@@ -164,10 +192,11 @@
     const target = event.target.closest('button');
     const id = target?.id;
     if (!id || target.disabled) return;
-    const pages = { new: 'criar', enter: 'entrar', home: 'inicio', 'open-velha': 'velha', 'back-menu': 'menu' };
+    const pages = { new: 'criar', enter: 'entrar', home: 'inicio', 'open-velha': 'velha', 'open-corrida': 'corrida', 'back-menu': 'menu' };
     if (pages[id]) { navigate(pages[id]); return; }
-    if (busy || game.pending) return;
-    const isGameAction = id === 'ttt-start' || id === 'ttt-rematch' || target.hasAttribute('data-cell');
+    if (busy || game.pending || race.pending) return;
+    const isRaceAction = /^race-(start|rematch|left|right|turbo|attack|shield|retry)$/.test(id);
+    const isGameAction = isRaceAction || id === 'ttt-start' || id === 'ttt-rematch' || target.hasAttribute('data-cell');
     if (!isGameAction && !['create', 'join', 'share', 'leave'].includes(id)) return;
     message = '';
     isError = false;
@@ -189,6 +218,13 @@
       if (id === 'ttt-start') await game.start();
       if (id === 'ttt-rematch') await game.rematch();
       if (target.hasAttribute('data-cell')) await game.move(Number(target.dataset.cell));
+      if (id === 'race-start') await race.start();
+      if (id === 'race-rematch') await race.rematch();
+      if (['race-left', 'race-right', 'race-turbo', 'race-attack', 'race-shield'].includes(id)) await race.command(id.slice(5));
+      if (id === 'race-retry') {
+        race.clearError();
+        await race.poll({ visible: !document.hidden });
+      }
       if (id === 'leave') {
         await mp.leave();
         code = '';
@@ -206,11 +242,13 @@
         }
       }
     } catch (error) {
-      const detail = describeError(error, isGameAction ? 'tic-tac-toe' : 'room');
+      const detail = describeError(error, isRaceAction ? 'race' : isGameAction ? 'tic-tac-toe' : 'room');
       isError = true;
       message = detail.code + ': ' + detail.technical;
       if (isGameAction && /permission.?denied/i.test(detail.code + ' ' + detail.technical)) {
-        message += ' Confirma que publicaste o database.rules.json desta versão, incluindo rooms/$code/ticTacToe. Se já publicaste, verifica o turno e a presença dos dois jogadores.';
+        message += isRaceAction
+          ? ' Confirma que publicaste as regras desta versão, incluindo rooms/$code/race. Se já publicaste, verifica a presença dos dois jogadores e o estado da corrida.'
+          : ' Confirma que publicaste o database.rules.json desta versão, incluindo rooms/$code/ticTacToe. Se já publicaste, verifica o turno e a presença dos dois jogadores.';
       }
       // Uma recusa de jogada não invalida a sessão Firebase já confirmada.
       // Os erros do transporte/presença continuam a ser tratados pela Connection.
@@ -229,17 +267,41 @@
       app.querySelector('#join')?.click();
     }
   });
+  window.addEventListener('keydown', event => {
+    if (!mp.code || roomView !== 'corrida' || event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
+    if (event.target.closest?.('input, select, textarea, [contenteditable="true"]')) return;
+    const keys = { ArrowLeft: 'left', KeyA: 'left', ArrowRight: 'right', KeyD: 'right', Space: 'turbo', KeyQ: 'attack', KeyE: 'shield' };
+    const action = keys[event.code];
+    if (!action) return;
+    // Espaço num botão mantém a ativação nativa desse botão.
+    if (event.code === 'Space' && event.target.closest?.('button')) return;
+    event.preventDefault();
+    app.querySelector('#race-' + action)?.click();
+  });
   document.querySelector('#retry-connection').addEventListener('click', () => {
     message = '';
     isError = false;
     mp.init();
   });
   window.addEventListener('hashchange', () => {
-    if (mp.code) roomView = location.hash === '#velha' ? 'velha' : 'menu';
+    if (mp.code) roomView = ['#velha', '#corrida'].includes(location.hash) ? location.hash.slice(1) : 'menu';
     render();
   });
   render();
   mp.init();
+  // O serviço continua a ouvir comandos mesmo quando o host volta ao menu.
+  // Apenas a aba condutora escreve física; o renderer nunca substitui o servidor.
+  const pollRace = () => { Promise.resolve(race.poll({ visible: !document.hidden })).catch(notify); };
+  let racePoll = setInterval(pollRace, 200);
+  document.addEventListener('visibilitychange', () => { Promise.resolve(race.poll({ visible: !document.hidden })).catch(notify); });
+  window.addEventListener('pagehide', () => { clearInterval(racePoll); raceScreen.destroy(); });
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    clearInterval(racePoll);
+    racePoll = setInterval(pollRace, 200);
+    render();
+    pollRace(); // O serviço trata uma lacuna longa como interrupção, sem avançar artificialmente.
+  });
   // Os dez módulos antigos ficam preservados, mas não são iniciados por este menu.
   // Não existe loop de rondas/settle concorrente com o novo jogo por turnos.
   VL.app = {};

@@ -37,10 +37,10 @@
       <p class="score-caption">Placar do Jogo da Velha nesta sala · 1 ponto por vitória</p></section>`;
   }
 
-  function cards(game) {
+  function cards(game, raceState) {
     const items = [
       ['velha', '01', 'Jogo da Velha', 'Cada jogada conta. Fecha uma linha antes do teu rival.', false],
-      ['corrida', '02', 'Corrida', 'A próxima disputa vai acelerar o duelo.', true],
+      ['corrida', '02', 'Corrida', 'Três faixas, turbo e um item. Acelera até à meta dos 100.', false],
       ['terror', '03', 'Terror', 'Um novo desafio aguarda nas sombras.', true],
       ['maquiagem', '04', 'Maquiagem', 'Prepara-te para uma disputa cheia de estilo.', true]
     ];
@@ -48,17 +48,18 @@
       <article class="minigame-card card-${key}${soon ? ' is-soon' : ''}" aria-labelledby="title-${key}">
         <div class="card-top"><span class="game-number">MINIJOGO ${number}</span><span class="availability-badge ${soon ? 'soon' : 'live'}">${soon ? 'Em breve' : 'Disponível'}</span></div>
         <div class="card-art">${icons[key]}</div><h3 id="title-${key}">${title}</h3><p>${text}</p>
-        ${soon ? `<button class="secondary soon-button" disabled aria-label="${title} — Em breve">Em breve <span aria-hidden="true">⌁</span></button>` : `<button class="primary" id="open-velha">${game ? 'Voltar ao tabuleiro' : 'Abrir tabuleiro'} <span aria-hidden="true">↗</span></button>`}
+        ${key === 'corrida' && raceState ? `<p class="card-race-score">${VL.race?.validState(raceState) ? `Vitórias na pista · Vitória ${raceState.scores.vitoria} × ${raceState.scores.lucas} Lucas` : 'Estado da corrida a verificar. Abre a pista para ver o diagnóstico.'}</p>` : ''}
+        ${soon ? `<button class="secondary soon-button" disabled aria-label="${title} — Em breve">Em breve <span aria-hidden="true">⌁</span></button>` : `<button class="primary" id="open-${key}">${key === 'corrida' ? (raceState ? 'Voltar à pista' : 'Entrar na pista') : (game ? 'Voltar ao tabuleiro' : 'Abrir tabuleiro')} <span aria-hidden="true">↗</span></button>`}
       </article>`).join('')}</div>`;
   }
 
-  function menu(mp, service, busy) {
+  function menu(mp, service, busy, raceState = null) {
     const game = service.state();
     return `${roomHeader(mp, busy)}<section class="menu-heading"><div><div class="eyebrow">ESCOLHE O TEU PRÓXIMO DESAFIO</div>
       <h1 id="screen-title" tabindex="-1">Menu de <span class="pink">Minijogos</span></h1><p>A mesma sala. Novas formas de competir.</p></div>
-      <span class="menu-count">1 disponível <span>·</span> 3 em breve</span></section>
+      <span class="menu-count">2 disponíveis <span>·</span> 2 em breve</span></section>
       ${scoreboard(mp, game)}${!mp.online ? '<p class="room-warning" role="status">Sem ligação confirmada. O tabuleiro e o placar exibidos podem estar desatualizados; as jogadas estão bloqueadas.</p>' : ''}
-      ${cards(game)}<p class="menu-footnote">Partilha o link da sala para reunir os dois jogadores. O criador da sala inicia as partidas e as revanches.</p>`;
+      ${cards(game, raceState)}<p class="menu-footnote">Partilha o link da sala para reunir os dois jogadores. O criador da sala inicia as partidas e as revanches.</p>`;
   }
 
   function board(mp, service, busy) {
@@ -119,8 +120,9 @@
       <p>A tua próxima vitória começa aqui.<br>Cria uma sala, chama o teu rival e escolhe o desafio.</p>
       <div class="actions home-actions"><button class="primary" id="new">Criar sala <span aria-hidden="true">↗</span></button><button class="secondary" id="enter">Entrar em uma sala</button></div>
       <div class="home-game"><div class="home-game-art">${icons.velha}</div><div><span class="availability-badge live">Já disponível</span><h2>Jogo da Velha</h2><p>Turnos alternados. Placar da sala. Revanche.</p></div></div>
-      <p class="home-soon">A seguir <span>Corrida</span><span>Terror</span><span>Maquiagem</span></p></section>`;
+      <p class="home-race-announcement">🏁 Corrida também disponível · três faixas, turbo e itens</p>
+      <p class="home-soon">A seguir <span>Terror</span><span>Maquiagem</span></p></section>`;
   }
 
-  VL.minigames_view = { escape, menu, board, home };
+  VL.minigames_view = { escape, menu, board, home, roomHeader };
 })(window.VL);

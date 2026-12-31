@@ -1,0 +1,10 @@
+{
+  "name": "vitoria-x-lucas",
+  "version": "4.1.1",
+  "private": true,
+  "type": "module",
+  "description": "HTML/CSS/JS puro; Firebase Realtime Database real com diagnóstico de ligação.",
+  "scripts": {
+    "test": "node --test tests/connection.test.cjs"
+  }
+}

@@ -1,10 +1,14 @@
-/* Gestor central de ecrãs. Mensagens de ligação persistem ao navegar entre ecrãs. */
+/* Gestor central de ecrãs da v4.1.1 — Menu de Minijogos.
+ * Auth, sala e presença continuam a cargo do Multiplayer original.
+ * O Jogo da Velha usa o mesmo listener da sala e o seu próprio serviço.
+ */
 (function (VL) {
   'use strict';
-  const { RoundManager } = VL.round_manager;
-  const { ROUNDS } = VL.rounds;
   const { Multiplayer } = VL.multiplayer;
+  const { TicTacToeOnline } = VL.tic_tac_toe_online;
   const { describeError } = VL.firebase;
+  const View = VL.minigames_view;
+  const escape = View.escape;
   const app = document.querySelector('#app');
   const status = document.querySelector('.status');
   const panel = document.querySelector('#connection-panel');
@@ -12,16 +16,62 @@
   let code = (params.get('sala') || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6);
   let role = 'vitoria';
   let message = '';
+  let isError = false;
   let busy = false;
-  const mp = new Multiplayer(error => {
-    if (error) message = typeof error === 'string' ? error : error.message;
-    render();
-  });
-  const manager = new RoundManager(mp);
-  const escape = value => String(value).replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
-  const button = (label, id, disabled = false) => `<button id="${id}" ${disabled ? 'disabled' : ''}>${label}</button>`;
-  const go = page => { location.hash = page; render(); };
+  let focusTitle = false;
+  let roomView = 'menu';
+  let observedCode = null;
+  let observedMatch = 0;
+  let mp;
+  let game;
+  const notify = error => {
+    if (error) {
+      message = typeof error === 'string' ? error : error.message;
+      isError = true;
+    }
+    if (mp && game) render();
+  };
+  mp = new Multiplayer(notify);
+  game = new TicTacToeOnline(mp, notify);
 
+  function roomAddress(page) {
+    const url = new URL(location.href);
+    if (mp.code) url.searchParams.set('sala', mp.code);
+    else url.searchParams.delete('sala');
+    url.hash = page;
+    history.replaceState(null, '', url);
+  }
+
+  function navigate(page) {
+    message = '';
+    isError = false;
+    focusTitle = true;
+    if (mp.code) {
+      roomView = page === 'velha' ? 'velha' : 'menu';
+      roomAddress(roomView);
+    } else {
+      location.hash = page;
+    }
+    render();
+  }
+
+  // Uma nova partida confirmada abre o tabuleiro nos dois aparelhos.
+  // Voltar ao menu é uma escolha local: não limpa nem altera o jogo remoto.
+  function synchronizeScreen() {
+    if (observedCode !== mp.code) {
+      observedCode = mp.code;
+      observedMatch = 0;
+      roomView = 'menu';
+    }
+    const current = game.state();
+    if (mp.code && current && VL.tic_tac_toe.validateState(current) && current.match > observedMatch) {
+      observedMatch = current.match;
+      roomView = 'velha';
+      roomAddress(roomView);
+    }
+  }
+
+  // Mantido o diagnóstico de ligação real da v4.1.1 em todos os ecrãs.
   function renderConnection() {
     const state = mp.connection.state;
     const connecting = ['idle', 'configuration', 'sdk', 'auth', 'database', 'permissions'].includes(state.phase) && !state.error;
@@ -47,73 +97,56 @@
     document.querySelector('#local-help').hidden = state.phase !== 'local';
   }
 
-  function duel() {
-    return `<div class="duel">${['vitoria', 'lucas'].map((player, index) => `
-      ${index ? '<strong>VS</strong>' : ''}<article class="player">
-      <div class="avatar ${index ? 'blue' : 'pink'}">${index ? 'L' : 'V'}</div>
-      <strong>${index ? 'LUCAS' : 'VITÓRIA'}</strong>
-      <div class="score">${Number(mp.room?.game?.scores?.[player] || 0)}</div>
-      <small class="muted">${mp.present(player) ? '● Ligado' : mp.online ? 'Desligado / à espera' : 'Ligação não confirmada'}${mp.role === player && mp.code ? ' · Tu' : ''}</small></article>`).join('')}</div>`;
+  function entryScreen(page) {
+    const disabled = busy || !mp.online;
+    if (page === 'criar') {
+      return `<section class="entry-screen"><span class="eyebrow">O DUELO COMEÇA CONTIGO</span><h1 id="screen-title" tabindex="-1">Criar sala</h1>
+        <div class="panel"><label for="role">Escolhe o teu jogador</label>
+        <select id="role"${busy ? ' disabled' : ''}><option value="vitoria"${role === 'vitoria' ? ' selected' : ''}>Vitória · X</option><option value="lucas"${role === 'lucas' ? ' selected' : ''}>Lucas · O</option></select>
+        <p>Quem criar a sala será o host. O outro jogador entra pelo código ou link.</p>
+        <div class="actions"><button class="primary" id="create" aria-describedby="entry-reason"${disabled ? ' disabled' : ''}>${busy ? 'A confirmar sala…' : 'Criar sala online'}</button><button class="secondary" id="home"${busy ? ' disabled' : ''}>Voltar</button></div>
+        <p id="entry-reason" class="disabled-reason">${!mp.online ? 'Aguarda a ligação real. Consulta o diagnóstico acima.' : 'O código da sala será gerado e confirmado no Firebase.'}</p></div></section>`;
+    }
+    if (page === 'entrar') {
+      return `<section class="entry-screen"><span class="eyebrow">O TEU RIVAL ESTÁ À ESPERA</span><h1 id="screen-title" tabindex="-1">Entrar em uma sala</h1>
+        <div class="panel"><label for="room">Código da sala</label><p>Introduz o código de seis caracteres partilhado pelo host.</p>
+        <input id="room" maxlength="6" value="${escape(code)}" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-describedby="entry-reason"${busy ? ' disabled' : ''}>
+        <div class="actions"><button class="primary" id="join"${disabled ? ' disabled' : ''}>${busy ? 'A entrar…' : 'Entrar online'}</button><button class="secondary" id="home"${busy ? ' disabled' : ''}>Voltar</button></div>
+        <p id="entry-reason" class="disabled-reason">${!mp.online ? 'Aguarda a ligação real. Consulta o diagnóstico acima.' : 'Vais ocupar o lugar livre nesta sala.'}</p></div></section>`;
+    }
+    return View.home();
   }
 
   function render() {
     renderConnection();
-    const oldArena = app.querySelector('#arena');
-    const focused = document.activeElement;
-    const selection = focused?.id === 'room' ? focused.selectionStart : null;
+    synchronizeScreen();
+    const active = document.activeElement;
+    const focusId = active && app.contains(active) ? active.id : '';
+    const selection = active?.id === 'room' ? active.selectionStart : null;
     const page = location.hash.slice(1) || (code ? 'entrar' : 'inicio');
-    const disabled = busy || !mp.online;
-    let html;
-    if (mp.code) {
-      const game = mp.room?.game;
-      const startState = mp.startAvailability();
-      const startReason = busy && !mp.starting ? 'A concluir a operação anterior…' : startState.message;
-      const result = game?.scores?.vitoria === game?.scores?.lucas ? 'Empate' : game?.scores?.vitoria > game?.scores?.lucas ? 'Vitória é campeã!' : 'Lucas é campeão!';
-      html = `<div class="eyebrow">SALA · ${mp.isHost() ? 'HOST' : 'CONVIDADO'}</div>
-        <h2>${game?.status === 'finished' ? '🏆 Resultado final' : game?.status === 'playing' ? 'Partida iniciada' : 'Arena de duelo'}</h2>${duel()}
-        <div class="panel"><div class="code">${escape(mp.code)}</div>
-        <div class="actions">${button('Copiar link', 'share')}${button('Sair da sala', 'leave', disabled)}</div>
-        <p>${!mp.online ? 'Sem ligação confirmada. Os dados podem estar desatualizados.' : game?.status === 'waiting' ? 'À espera dos dois jogadores.' : game?.status === 'playing' ? 'Rodada ' + Number(game.round) + ' de 10' : game?.status === 'finished' ? result : 'A carregar sala…'}</p>
-        ${game?.status === 'waiting' ? `
-          <button id="start" aria-describedby="start-reason" title="${escape(startReason)}" ${(busy || !startState.ready) ? 'disabled' : ''}>${mp.starting ? 'A confirmar o início…' : mp.isHost() ? 'Iniciar partida' : 'Aguardar o host'}</button>
-          <p id="start-reason" class="disabled-reason" role="status" data-code="${escape(startState.code)}">${escape(startReason)}</p>
-          <details class="diagnostic"><summary>Por que posso ou não iniciar?</summary><dl>
-            <dt>Tu és o host</dt><dd>${mp.isHost() ? 'Sim — criaste esta sala' : 'Não — apenas o criador pode iniciar'}</dd>
-            <dt>Estado da sala</dt><dd>${escape(game.status)}</dd>
-            <dt>Relógio do servidor</dt><dd>${mp.clockReady && Number.isFinite(mp.offset) ? 'Sincronizado' : 'A aguardar sincronização'}</dd>
-            <dt>Vitória</dt><dd>${mp.present('vitoria') ? 'Ligado' : 'Sem presença confirmada'}</dd>
-            <dt>Lucas</dt><dd>${mp.present('lucas') ? 'Ligado' : 'Sem presença confirmada'}</dd>
-          </dl></details>` : ''}</div>
-        ${game?.last ? `<p>Rodada ${Number(game.last.round)}: ${game.last.winner === 'draw' ? 'Empate' : game.last.winner === 'vitoria' ? 'Vitória venceu' : 'Lucas venceu'}</p>` : ''}
-        ${game?.status === 'playing' ? '<section class="panel reflex" id="arena"></section>' : ''}
-        ${game?.status === 'finished' ? `<section class="panel"><h2>🏆 Fim da partida</h2>${button('Revanche', 'rematch', disabled || !mp.isHost())}<h3>Histórico da sala</h3>${Object.values(game.history || {}).map(item => `<p>Vitória ${Number(item.vitoria)} × ${Number(item.lucas)} Lucas</p>`).join('')}</section>` : ''}
-        <div class="rounds">${ROUNDS.map((round, index) => `<article class="round"><small>RODADA ${index + 1}</small><strong>${escape(round.title)}</strong><small>${game?.round === index + 1 ? 'Rodada atual' : 'Disponível'}</small></article>`).join('')}</div>`;
-    } else if (page === 'criar') {
-      html = `<h2>Criar sala</h2><div class="panel"><label for="role">Escolhe o teu jogador</label>
-        <select id="role"><option value="vitoria" ${role === 'vitoria' ? 'selected' : ''}>Vitória</option><option value="lucas" ${role === 'lucas' ? 'selected' : ''}>Lucas</option></select>
-        <div class="actions">${button(busy ? 'A confirmar sala…' : 'Criar sala online', 'create', disabled)}${button('Voltar', 'home')}</div>
-        ${!mp.online ? '<p class="disabled-reason">Ainda bloqueado: consulte o diagnóstico de ligação acima.</p>' : ''}</div>`;
-    } else if (page === 'entrar') {
-      html = `<h2>Entrar em uma sala</h2><div class="panel"><label for="room">Código da sala</label>
-        <p><input id="room" maxlength="6" value="${escape(code)}" autocomplete="off" autocapitalize="characters" spellcheck="false"></p>
-        <div class="actions">${button('Entrar online', 'join', disabled)}${button('Voltar', 'home')}</div></div>`;
-    } else {
-      html = `<div class="eyebrow">TEMPORADA 01 · DESAFIO PARA DOIS</div><h1><span class="pink">VITÓRIA</span> × <span class="blue">LUCAS</span></h1>
-        <p>Dez desafios. Dois competidores. Um campeão.</p>${duel()}
-        <div class="actions">${button('Criar sala', 'new')}${button('Entrar em uma sala', 'enter')}</div>`;
-    }
-    app.innerHTML = html + button(VL.storage.getItem('mute') ? 'Ativar som' : 'Silenciar', 'mute') + '<p class="notice" id="feedback" role="status"></p>';
+    const occupied = busy || game.pending;
+    app.classList.toggle('in-room', !!mp.code);
+    const html = mp.code
+      ? (roomView === 'velha' ? View.board(mp, game, occupied) : View.menu(mp, game, occupied))
+      : entryScreen(page);
+    app.innerHTML = html + '<p class="notice action-feedback" id="feedback" role="status" tabindex="-1" hidden></p>';
     const feedback = document.querySelector('#feedback');
     feedback.hidden = !message;
+    feedback.setAttribute('role', isError ? 'alert' : 'status');
+    feedback.classList.toggle('is-error', isError);
     feedback.textContent = message;
-    if (selection !== null) {
-      const input = app.querySelector('#room');
-      input?.focus();
-      input?.setSelectionRange(selection, selection);
+    if (focusTitle) {
+      focusTitle = false;
+      document.querySelector('#screen-title')?.focus({ preventScroll: true });
+    } else if (focusId) {
+      const replacement = document.getElementById(focusId);
+      if (replacement && !replacement.disabled) {
+        replacement.focus({ preventScroll: true });
+        if (selection !== null) replacement.setSelectionRange(selection, selection);
+      } else if (focusId.startsWith('ttt-cell-')) {
+        (app.querySelector('.ttt-cell:not(:disabled)') || app.querySelector('#turn-status'))?.focus({ preventScroll: true });
+      }
     }
-    const arena = app.querySelector('#arena');
-    if (arena && oldArena && mp.room?.game && manager.key === mp.code + ':' + mp.key()) arena.replaceWith(oldArena);
-    manager.mount(app.querySelector('#arena'));
   }
 
   app.addEventListener('input', event => {
@@ -123,67 +156,91 @@
     }
     if (event.target.id === 'role') role = event.target.value;
   });
+  app.addEventListener('change', event => {
+    if (event.target.id === 'role') role = event.target.value;
+  });
 
   app.addEventListener('click', async event => {
     const target = event.target.closest('button');
     const id = target?.id;
-    if (!id || target.disabled || event.target.closest('#arena')) return;
-    if (id === 'new' || id === 'enter' || id === 'home') {
-      // Só limpar mensagens da ação; nunca apagar o diagnóstico Firebase.
-      message = '';
-      go({ new: 'criar', enter: 'entrar', home: 'inicio' }[id]);
-      return;
-    }
-    if (busy) return;
+    if (!id || target.disabled) return;
+    const pages = { new: 'criar', enter: 'entrar', home: 'inicio', 'open-velha': 'velha', 'back-menu': 'menu' };
+    if (pages[id]) { navigate(pages[id]); return; }
+    if (busy || game.pending) return;
+    const isGameAction = id === 'ttt-start' || id === 'ttt-rematch' || target.hasAttribute('data-cell');
+    if (!isGameAction && !['create', 'join', 'share', 'leave'].includes(id)) return;
     message = '';
+    isError = false;
     busy = true;
     render();
     try {
-      if (id === 'create') await mp.create(role);
-      if (id === 'join') await mp.join(code);
-      if (id === 'start') await mp.start();
-      if (id === 'rematch') await mp.rematch();
-      if (id === 'mute') {
-        if (VL.storage.getItem('mute')) VL.storage.removeItem('mute');
-        else VL.storage.setItem('mute', '1');
+      if (id === 'create') {
+        await mp.create(role);
+        code = mp.code;
+        roomAddress(roomView);
+        focusTitle = true;
       }
+      if (id === 'join') {
+        await mp.join(code);
+        code = mp.code;
+        roomAddress(roomView);
+        focusTitle = true;
+      }
+      if (id === 'ttt-start') await game.start();
+      if (id === 'ttt-rematch') await game.rematch();
+      if (target.hasAttribute('data-cell')) await game.move(Number(target.dataset.cell));
       if (id === 'leave') {
         await mp.leave();
         code = '';
-        const url = new URL(location.href);
-        url.searchParams.delete('sala');
-        url.hash = 'inicio';
-        history.replaceState(null, '', url);
+        roomAddress('inicio');
+        focusTitle = true;
       }
       if (id === 'share') {
         const url = new URL(location.href);
         url.searchParams.set('sala', mp.code);
         url.hash = 'entrar';
-        try { await navigator.clipboard.writeText(url.href); message = 'Link copiado.'; }
-        catch (_) { message = 'Copie este link: ' + url.href; }
+        try { await navigator.clipboard.writeText(url.href); message = 'Link copiado. Envia-o ao outro jogador.'; }
+        catch (_) { message = 'Copia este link: ' + url.href; }
         if (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) {
-          message += ' Atenção: localhost só funciona neste computador. Para outro aparelho, use o IP da rede local com --lan ou uma hospedagem HTTPS.';
+          message += ' localhost só funciona neste computador. Para outro aparelho, abre o jogo pelo IP da rede local com --lan ou por HTTPS.';
         }
       }
     } catch (error) {
-      const detail = describeError(error, id === 'start' ? 'start' : 'room');
+      const detail = describeError(error, isGameAction ? 'tic-tac-toe' : 'room');
+      isError = true;
       message = detail.code + ': ' + detail.technical;
-      // Precondição local/cancelamento não significa perda de ligação.
-      // Erros reais (por exemplo PERMISSION_DENIED) continuam no diagnóstico.
-      if (error.code && !(error.source === 'application' && error.stage === 'start')) {
-        mp.connection.fail(error, id === 'start' ? 'start' : 'room');
+      if (isGameAction && /permission.?denied/i.test(detail.code + ' ' + detail.technical)) {
+        message += ' Confirma que publicaste o database.rules.json desta versão, incluindo rooms/$code/ticTacToe. Se já publicaste, verifica o turno e a presença dos dois jogadores.';
       }
-    } finally { busy = false; render(); }
+      // Uma recusa de jogada não invalida a sessão Firebase já confirmada.
+      // Os erros do transporte/presença continuam a ser tratados pela Connection.
+      if (!isGameAction && error.code && error.source !== 'application') mp.connection.fail(error, 'room');
+    } finally {
+      busy = false;
+      render();
+      if (isError) document.querySelector('#feedback')?.focus({ preventScroll: false });
+    }
   });
 
+  // Botões nativos suportam toque, clique, Enter e Espaço. Enter também envia o código.
+  app.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && event.target.id === 'room') {
+      event.preventDefault();
+      app.querySelector('#join')?.click();
+    }
+  });
   document.querySelector('#retry-connection').addEventListener('click', () => {
     message = '';
-    mp.init(); // Os erros são preservados/mostrados pela Connection, não ignorados.
+    isError = false;
+    mp.init();
   });
-  window.addEventListener('hashchange', render);
-  window.addEventListener('keydown', event => manager.keydown(event));
+  window.addEventListener('hashchange', () => {
+    if (mp.code) roomView = location.hash === '#velha' ? 'velha' : 'menu';
+    render();
+  });
   render();
   mp.init();
-  setInterval(() => { manager.tick(); mp.settle(); }, 40);
-  VL.app = {}; // Não expor credenciais/tokens ou modos de teste no código da aplicação.
+  // Os dez módulos antigos ficam preservados, mas não são iniciados por este menu.
+  // Não existe loop de rondas/settle concorrente com o novo jogo por turnos.
+  VL.app = {};
 })(window.VL);
